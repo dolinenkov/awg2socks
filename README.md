@@ -32,6 +32,8 @@ One container runs three pieces, supervised by a small shell entrypoint under `t
 | `awg` (amneziawg-tools) | Applies the peer/obfuscation config with `awg setconf` |
 | `tun2socks` | Turns packets arriving on `tun0` into SOCKS5 connections |
 
+The entrypoint installs the forwarding and local-input guards before bringing up the AWG interface. These rules stay fixed when you change countries, destinations or proxy policies in Mihomo.
+
 Only packets sourced from the AWG client subnet are steered into `tun0`
 (`ip rule` + a dedicated routing table). The container's own traffic, such as the
 SOCKS connection and the AWG UDP socket, keeps using the normal default route, so

@@ -31,6 +31,17 @@ wait_for() {   # wait_for <what> <cmd...>
   log "timed out waiting for $what"; exit 1
 }
 
+# Install the forwarding guard before bringing up any client-facing device.
+# Firewall: forward only TCP/UDP awg->tun2socks (+ replies); everything else
+#    (ICMP, GRE, client<->client, anything aimed at the container itself) is dropped.
+iptables -P FORWARD DROP
+iptables -A FORWARD -i "$AWG_IF"  -o "$T2S_DEV" -p tcp -j ACCEPT
+iptables -A FORWARD -i "$AWG_IF"  -o "$T2S_DEV" -p udp -j ACCEPT
+iptables -A FORWARD -i "$T2S_DEV" -o "$AWG_IF"  -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT   -i "$AWG_IF" -j DROP
+iptables -t mangle -A FORWARD -o "$T2S_DEV" -p tcp --tcp-flags SYN,RST SYN \
+         -j TCPMSS --clamp-mss-to-pmtu
+
 # 1) AmneziaWG device (userspace), configured with `awg setconf` format
 log "starting amneziawg-go on $AWG_IF"
 amneziawg-go -f "$AWG_IF" & pids+=($!)
@@ -40,7 +51,7 @@ ip addr add "$AWG_ADDR" dev "$AWG_IF"
 ip link set dev "$AWG_IF" mtu "$AWG_MTU" up
 
 # 2) tun2socks: its own TUN, all flows dialed through the SOCKS5 listener
-log "starting tun2socks on $T2S_DEV -> $SOCKS_URL"
+log "starting tun2socks on $T2S_DEV"
 tun2socks -device "tun://$T2S_DEV" -proxy "$SOCKS_URL" \
           -mtu "$T2S_MTU" -loglevel "$T2S_LOGLEVEL" & pids+=($!)
 wait_for "$T2S_DEV" ip link show dev "$T2S_DEV"
@@ -53,17 +64,7 @@ ip link set dev "$T2S_DEV" up
 ip rule  add from "$CLIENT_SUBNET" lookup "$TABLE" pref 100
 ip route add default dev "$T2S_DEV" table "$TABLE"
 
-# 4) Firewall: forward only TCP/UDP awg->tun2socks (+ replies); everything else
-#    (ICMP, GRE, client<->client, anything aimed at the container itself) is dropped.
-iptables -P FORWARD DROP
-iptables -A FORWARD -i "$AWG_IF"  -o "$T2S_DEV" -p tcp -j ACCEPT
-iptables -A FORWARD -i "$AWG_IF"  -o "$T2S_DEV" -p udp -j ACCEPT
-iptables -A FORWARD -i "$T2S_DEV" -o "$AWG_IF"  -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT   -i "$AWG_IF" -j DROP
-iptables -t mangle -A FORWARD -o "$T2S_DEV" -p tcp --tcp-flags SYN,RST SYN \
-         -j TCPMSS --clamp-mss-to-pmtu
-
-log "up: $CLIENT_SUBNET -> $AWG_IF -> $T2S_DEV -> $SOCKS_URL"
+log "up: $CLIENT_SUBNET -> $AWG_IF -> $T2S_DEV -> SOCKS5"
 wait -n || true
 log "a child process exited; stopping so the orchestrator restarts the container"
 exit 1
